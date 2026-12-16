@@ -107,9 +107,12 @@ $backupName = "Repository.bak_$(Get-Date -Format yyyyMMddHHmmss)"
 $backupPath = Join-Path "$env:WINDIR\System32\wbem" $backupName
 @{ Backup = $backupPath } | ConvertTo-Json | Set-Content -Path (Join-Path $trackDir 'sop023-wmi-backup.json') -Encoding UTF8
 Stop-Service Winmgmt -Force
-Rename-Item "$env:WINDIR\System32\wbem\Repository" $backupName -ErrorAction Stop
-Write-Output "Repository backed up to $backupPath"
-Start-Service Winmgmt   # WMI rebuilds the repository on next start
+try {
+    Rename-Item "$env:WINDIR\System32\wbem\Repository" $backupName -ErrorAction Stop
+    Write-Output "Repository backed up to $backupPath"
+} finally {
+    Start-Service Winmgmt   # always started again; WMI rebuilds the repository on start if it was moved
+}
 Start-Sleep 10
 winmgmt /verifyrepository
 ```
@@ -153,12 +156,15 @@ if (-not $backup -or -not (Test-Path $backup)) {
     exit 1
 }
 Stop-Service Winmgmt -Force
-# Keep the rebuilt repository aside instead of deleting it, then put the backup back.
-Rename-Item (Join-Path $wbem 'Repository') "Repository.rebuilt_$(Get-Date -Format yyyyMMddHHmmss)" -ErrorAction Stop
-Rename-Item $backup 'Repository' -ErrorAction Stop
-Start-Service Winmgmt
-Remove-Item $trackFile -Force -ErrorAction SilentlyContinue
-Write-Output "WMI repository restored from $backup"
+try {
+    # Keep the rebuilt repository aside instead of deleting it, then put the backup back.
+    Rename-Item (Join-Path $wbem 'Repository') "Repository.rebuilt_$(Get-Date -Format yyyyMMddHHmmss)" -ErrorAction Stop
+    Rename-Item $backup 'Repository' -ErrorAction Stop
+    Remove-Item $trackFile -Force -ErrorAction SilentlyContinue
+    Write-Output "WMI repository restored from $backup"
+} finally {
+    Start-Service Winmgmt   # always started again, also when a rename failed
+}
 ```
 
 ## Prevention
@@ -183,7 +189,7 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-023 diag
 | diagnosis 1 | windows | `283d71bf82b7bcdf` |
 | step 1 | windows | `6cf57470810f7328` |
 | step 2 | windows | `c0be6b404ad2f386` |
-| step 3 | windows | `46a5be9547c86ba4` |
+| step 3 | windows | `08124b4d5e84b491` |
 | step 4 | windows | `d7c6e2a82276b2f6` |
 | validation 1 | windows | `4f3d2cbf7b056dca` |
-| rollback 1 | windows | `e5f0884badeaed8f` |
+| rollback 1 | windows | `79d38c62ab6a6252` |

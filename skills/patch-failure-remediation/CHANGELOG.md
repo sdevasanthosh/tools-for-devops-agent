@@ -26,3 +26,4 @@
   instance was unreachable or the command was never delivered.
 - Scoped elevated-role CloudFormation template (Run Command on three AWS-owned documents, only on
   instances tagged DevOpsAgentPatchRemediation=true, one Agent Space).
+- The operator notes the audit's start time before the first command; the audit checks every script sent since then.

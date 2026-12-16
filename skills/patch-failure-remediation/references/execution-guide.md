@@ -250,12 +250,14 @@ A block fenced as ` ```aws-cli ` is for the operator's own shell. Never send it 
 
 ## Audit: every script was an SOP block
 
-At the end of the run (after Restore, or after an abort), give the operator this command with
-`<instance-id>`, `<region>` and `<start-time>` (the UTC time just before your first command, for
-example `2026-12-09T10:00:00Z`) filled in, and ask them to run it in CloudShell. It reads the
+**Before you send the first command**, ask the operator to note the UTC time themselves (in
+CloudShell: `date -u +%Y-%m-%dT%H:%M:%SZ`) and use the time they give, never one you work out: a
+start time later than the first command would hide the commands before it. At the end of the run
+(after Restore, or after an abort), give the operator this command with `<instance-id>`, `<region>`
+and their `<start-time>` filled in, and ask them to run it in CloudShell. It reads the
 instance's Run Command history, hashes every `AWS-RunShellScript` and `AWS-RunPowerShellScript`
-script, and looks each one up in the manifest from the public repository, so it doesn't depend on
-anything the agent says. Report its last line. Anything other than `ALL SCRIPTS MATCH THE SOP
+script sent since `<start-time>`, and looks each one up in the manifest from the public repository,
+so apart from the start time the operator noted it doesn't depend on anything the agent says. Report its last line. Anything other than `ALL SCRIPTS MATCH THE SOP
 MANIFEST` means a command that wasn't an unedited SOP block ran: tell the operator to review it
 before anything else. If the skill copy in the Agent Space is older than the repository, use that
 copy's `references/sop-manifest.json` instead of the download.

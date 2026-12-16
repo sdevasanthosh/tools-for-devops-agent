@@ -82,17 +82,24 @@ Set-Acl -LiteralPath $trackDir -AclObject $acl
 Get-ChildItem -LiteralPath $trackDir -Recurse -Force | Where-Object { -not (Test-Trusted $_.FullName) } | ForEach-Object { throw "$($_.FullName) is not owned by SYSTEM or Administrators - not using $trackDir; check it by hand" }
 $trackFile = Join-Path $trackDir 'sop072-tasks.json'
 $tasks = @(Get-ScheduledTask | Where-Object { $_.TaskPath -match 'WindowsUpdate|UpdateOrchestrator' -and $_.State -eq 'Running' })
+# Keep what an earlier run recorded: append, never overwrite
 $stopped = @()
+if (Test-Path -LiteralPath $trackFile) { $stopped = @((Get-Content -Raw -LiteralPath $trackFile | ConvertFrom-Json).Entries) }
 foreach ($t in $tasks) {
-    Stop-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction SilentlyContinue
-    $stopped += [pscustomobject]@{ TaskPath = $t.TaskPath; TaskName = $t.TaskName; StoppedAt = (Get-Date).ToString('o') }
-    Write-Output "Stopped: $($t.TaskPath)$($t.TaskName)"
+    try {
+        Stop-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -ErrorAction Stop
+        $stopped += [pscustomobject]@{ TaskPath = $t.TaskPath; TaskName = $t.TaskName; StoppedAt = (Get-Date).ToString('o') }
+        Write-Output "Stopped: $($t.TaskPath)$($t.TaskName)"
+    } catch {
+        # recorded only when it really stopped
+        Write-Output "Could not stop: $($t.TaskPath)$($t.TaskName) - $($_.Exception.Message)"
+    }
 }
 if ($stopped.Count -gt 0) { @{ Entries = $stopped } | ConvertTo-Json -Depth 4 | Set-Content -Path $trackFile -Encoding UTF8 }
 if ($tasks.Count -eq 0) { Write-Output "No conflicting tasks running" }
 ```
 
-Expected output: Tasks stopped or none found
+Expected output: Tasks stopped or none found (a task that could not be stopped is listed as `Could not stop` and not recorded)
 On failure: continue
 
 Not restorable: a scheduled-task run that this step stops can't be resumed. The tasks themselves are not disabled and their triggers are unchanged, so each one runs again at its next scheduled time; Restore After Patching reports which runs were stopped.
@@ -293,7 +300,7 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-072 diag
 | --- | --- | --- |
 | diagnosis 1 | windows | `cf7c605be73c1683` |
 | step 1 | windows | `fb9be53fa6ef7e40` |
-| step 2 | windows | `27332e2f44ee8c16` |
+| step 2 | windows | `ef5e80ba671f9b52` |
 | step 3 | windows | `b51c447821b571f4` |
 | step 4 | windows | `cd1299182a52d2f8` |
 | step 5 | windows | `31b30005213a9767` |

@@ -93,9 +93,11 @@ Safety rules the skill enforces:
    - The Command plan's `run_step` refuses to send a file that isn't the unedited block its label
      names.
    - At the end of every run (also after an abort) the skill gives you an **audit** command for
-     CloudShell. It reads the instance's Run Command history, hashes every script that was sent
-     and checks it against the manifest from this repository, so it doesn't rely on anything the
-     agent says. Anything but `ALL SCRIPTS MATCH THE SOP MANIFEST` needs review.
+     CloudShell. It reads the instance's Run Command history, hashes every script sent since the
+     start time you noted (the skill asks you to note it yourself before its first command) and
+     checks each one against the manifest from this repository, so it doesn't rely on anything the
+     agent says. Use your own start time: a later one would hide earlier commands. Anything but
+     `ALL SCRIPTS MATCH THE SOP MANIFEST` needs review.
 
    - SOPs that make temporary changes record them in `/var/lib/patch-remediation` (root only) or
      `%ProgramData%\PatchRemediation` (locked to SYSTEM and Administrators). Restore steps refuse

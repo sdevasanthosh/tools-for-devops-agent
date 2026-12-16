@@ -265,7 +265,7 @@ patch":
    execution guide), with the code block of each one not restored for the operator. Never report a
    restore that didn't happen.
 6. Give the operator the **audit** command ("Audit" in the execution guide) and report its
-   result: it proves every script sent was an unedited SOP block. Also do this after an abort.
+   result: every script sent since the operator's start time was an unedited SOP block. Also after an abort.
 
 ---
 
