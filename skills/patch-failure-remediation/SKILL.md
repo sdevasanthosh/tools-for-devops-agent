@@ -223,7 +223,7 @@ Follow `references/execution-guide.md`. For each step you selected in Step 7 (no
      use the output they report.
    - `Comment`: `<SOP-ID> step <N> sha256:<hash>`, the hash copied from the **Block hashes** table
      at the end of the SOP ("The block's hash" in the execution guide); never send a block it
-     doesn't list. Don't load [references/sop-manifest.json](references/sop-manifest.json).
+     doesn't list. The operator's audit reads [references/sop-manifest.json](references/sop-manifest.json).
 2. **Confirm in chat before every command, even within an approval window.** Show the SOP, the
    step number and title, the exact code block and its hash, the Risk Level, whether it reboots,
    and any `Not restorable:` note under the step, and send the command only after the operator
