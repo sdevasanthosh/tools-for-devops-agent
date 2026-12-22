@@ -79,6 +79,10 @@ Safety rules the skill enforces:
      `root` on Linux and `SYSTEM` on Windows.
    - That script runs on the instance with the **instance profile's AWS credentials**, so it can
      do anything the instance profile allows.
+   - The output of those root/SYSTEM scripts comes back through `ssm:GetCommandInvocation` into
+     the Agent Space chat and its journal. SOP blocks print status and diagnostics, but package
+     manager, service and event logs can include host names, paths and configuration values.
+     Don't tag instances whose command output must not leave the instance.
    - What keeps the commands to the reviewed SOPs is the skill's rules (copy SOP code blocks
      verbatim, one step per command), your approval of each action, which shows the command, and
      the audit below. The role itself doesn't enforce it.

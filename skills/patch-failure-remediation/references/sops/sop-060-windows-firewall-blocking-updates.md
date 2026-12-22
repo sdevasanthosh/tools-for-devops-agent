@@ -90,29 +90,61 @@ On failure: continue
 
 ### Step 3: Set network profile to Private if incorrectly Public
 
+> Note: a Public network profile applies the most restrictive Windows Firewall rules. This step relaxes that only for the patch window: it records each interface it changes, and Restore After Patching sets those interfaces back to Public after the patch Install (whether it succeeded or failed) and straight away if remediation aborts. If the customer wants the profile to stay Private, that's their change to make afterwards.
+
 ```powershell
-$public = Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq 'Public' }
-if ($public) {
-    $public | Set-NetConnectionProfile -NetworkCategory Private
-    Write-Output "Changed $($public.Count) profile(s) from Public to Private"
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+if (-not (Test-Path $trackDir)) { New-Item -ItemType Directory -Path $trackDir -Force | Out-Null }
+# Restore trusts what this folder holds, so only SYSTEM and Administrators may own or change it
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+if (-not (Test-Trusted $trackDir)) { throw "$trackDir is not owned by SYSTEM or Administrators - not using it; check it by hand" }
+$acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in $trusted) { $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
+Set-Acl -LiteralPath $trackDir -AclObject $acl
+Get-ChildItem -LiteralPath $trackDir -Recurse -Force | Where-Object { -not (Test-Trusted $_.FullName) } | ForEach-Object { throw "$($_.FullName) is not owned by SYSTEM or Administrators - not using $trackDir; check it by hand" }
+$trackFile = Join-Path $trackDir 'sop060-netprofile.json'
+$recorded = @()
+if (Test-Path $trackFile) { $recorded = @((Get-Content -Raw $trackFile | ConvertFrom-Json).Interfaces | Where-Object { $_ }) }
+$public = @(Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq 'Public' })
+if ($public.Count -gt 0) {
+    # Record every interface before changing it; a re-run appends and never records an interface twice
+    foreach ($p in $public) { if (-not ($recorded | Where-Object { $_.InterfaceIndex -eq $p.InterfaceIndex })) { $recorded += [pscustomobject]@{ InterfaceIndex = $p.InterfaceIndex; InterfaceAlias = $p.InterfaceAlias; OriginalCategory = 'Public' } } }
+    ConvertTo-Json -InputObject ([pscustomobject]@{ Interfaces = @($recorded) }) -Depth 3 | Set-Content -Path $trackFile -Encoding UTF8 -ErrorAction Stop
+    foreach ($p in $public) { Set-NetConnectionProfile -InterfaceIndex $p.InterfaceIndex -NetworkCategory Private -ErrorAction Stop }
+    Write-Output "Changed $($public.Count) profile(s) from Public to Private (recorded in $trackFile)"
 } else { Write-Output "No Public profiles found" }
 ```
 
-Expected output: Profile change or no action
+Expected output: "Changed N profile(s) from Public to Private (recorded in ...)" or "No Public profiles found"
 On failure: continue
 
 ### Step 4: Add Windows Update firewall exceptions
 
+> Note: the rule is added only for the patch window. The step records that it created the rule, and Restore After Patching removes it. A rule with this name that already existed is left alone, before and after.
+
 ```powershell
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+if (-not (Test-Path $trackDir)) { New-Item -ItemType Directory -Path $trackDir -Force | Out-Null }
+# Restore trusts what this folder holds, so only SYSTEM and Administrators may own or change it
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+if (-not (Test-Trusted $trackDir)) { throw "$trackDir is not owned by SYSTEM or Administrators - not using it; check it by hand" }
+$acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in $trusted) { $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
+Set-Acl -LiteralPath $trackDir -AclObject $acl
+Get-ChildItem -LiteralPath $trackDir -Recurse -Force | Where-Object { -not (Test-Trusted $_.FullName) } | ForEach-Object { throw "$($_.FullName) is not owned by SYSTEM or Administrators - not using $trackDir; check it by hand" }
+$trackFile = Join-Path $trackDir 'sop060-fwrule.json'
 $ruleName = "Allow Windows Update HTTPS"
 $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
 if (-not $existing) {
-    New-NetFirewallRule -DisplayName $ruleName -Direction Outbound -Protocol TCP -RemotePort 443 -Action Allow -Profile Any -Program "$env:SystemRoot\System32\svchost.exe" | Out-Null
-    Write-Output "Firewall rule added: $ruleName"
-} else { Write-Output "Firewall rule already exists" }
+    [pscustomobject]@{ RuleDisplayName = $ruleName; CreatedBySop = $true } | ConvertTo-Json | Set-Content -Path $trackFile -Encoding UTF8 -ErrorAction Stop
+    New-NetFirewallRule -DisplayName $ruleName -Direction Outbound -Protocol TCP -RemotePort 443 -Action Allow -Profile Any -Program "$env:SystemRoot\System32\svchost.exe" -ErrorAction Stop | Out-Null
+    Write-Output "Firewall rule added: $ruleName (recorded in $trackFile)"
+} else { Write-Output "Firewall rule already exists - not changing it" }
 ```
 
-Expected output: "Firewall rule added" or "already exists"
+Expected output: "Firewall rule added: ... (recorded in ...)" or "Firewall rule already exists - not changing it"
 On failure: continue
 
 ### Step 5: Verify connectivity after changes
@@ -135,14 +167,55 @@ if ($test.TcpTestSucceeded) { "FIREWALL REMEDIATION OK" } else { "STILL BLOCKED"
 
 Expected: "FIREWALL REMEDIATION OK"
 
-## Rollback
+## Restore After Patching
+
+Run these steps after the patch Install has finished — whether it succeeded or failed — and also straight away if remediation aborts. They undo only what this SOP changed, using the tracking files it wrote.
+
+### Restore Step 1: Set the network profiles changed in Step 3 back to Public
 
 ```powershell
-Remove-NetFirewallRule -DisplayName "Allow Windows Update HTTPS" -ErrorAction SilentlyContinue
-# To revert network profile:
-# Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Public
-Write-Output "Firewall rule removed"
+$trackFile = Join-Path (Join-Path $env:ProgramData 'PatchRemediation') 'sop060-netprofile.json'
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+if (-not (Test-Path $trackFile)) { Write-Output "NOTHING TO RESTORE: no SOP-060 network profile tracking file found (no profile was changed)"; exit 0 }
+if (-not ((Test-Trusted (Split-Path $trackFile)) -and (Test-Trusted $trackFile))) { Write-Output "NOT RESTORED: $trackFile is not owned by SYSTEM or Administrators - not trusting it; check by hand"; exit 1 }
+$failed = 0
+foreach ($i in @((Get-Content -Raw $trackFile | ConvertFrom-Json).Interfaces | Where-Object { $_ })) {
+    $cur = Get-NetConnectionProfile -InterfaceIndex $i.InterfaceIndex -ErrorAction SilentlyContinue
+    if (-not $cur) { $failed++; Write-Output "WARNING: interface $($i.InterfaceAlias) (index $($i.InterfaceIndex)) not found - check its network profile by hand"; continue }
+    try {
+        Set-NetConnectionProfile -InterfaceIndex $i.InterfaceIndex -NetworkCategory $i.OriginalCategory -ErrorAction Stop
+        Write-Output "$($i.InterfaceAlias): NetworkCategory=$($i.OriginalCategory) (as before remediation)"
+    } catch { $failed++; Write-Output "WARNING: could not set $($i.InterfaceAlias) back to $($i.OriginalCategory): $($_.Exception.Message)" }
+}
+if ($failed -eq 0) { Remove-Item -Path $trackFile -Force -ErrorAction SilentlyContinue; Write-Output "SOP-060 NETWORK PROFILES RESTORED" }
+else { Write-Output "NOT RESTORED: $failed interface(s) not restored - $trackFile kept for retry"; exit 1 }
 ```
+
+Expected output: "SOP-060 NETWORK PROFILES RESTORED" or "NOTHING TO RESTORE"
+On failure: continue
+
+### Restore Step 2: Remove the firewall rule added in Step 4
+
+```powershell
+$trackFile = Join-Path (Join-Path $env:ProgramData 'PatchRemediation') 'sop060-fwrule.json'
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+if (-not (Test-Path $trackFile)) { Write-Output "NOTHING TO RESTORE: no SOP-060 firewall rule tracking file found (this SOP added no rule)"; exit 0 }
+if (-not ((Test-Trusted (Split-Path $trackFile)) -and (Test-Trusted $trackFile))) { Write-Output "NOT RESTORED: $trackFile is not owned by SYSTEM or Administrators - not trusting it; check by hand"; exit 1 }
+$rule = (Get-Content -Raw $trackFile | ConvertFrom-Json).RuleDisplayName
+Remove-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue
+if (Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue) { Write-Output "NOT RESTORED: firewall rule '$rule' is still present - $trackFile kept for retry"; exit 1 }
+Remove-Item -Path $trackFile -Force -ErrorAction SilentlyContinue
+Write-Output "SOP-060 FIREWALL RULE REMOVED: $rule"
+```
+
+Expected output: "SOP-060 FIREWALL RULE REMOVED: ..." or "NOTHING TO RESTORE"
+On failure: continue
+
+## Rollback
+
+Run the steps in Restore After Patching.
 
 ## Escalation
 
@@ -164,8 +237,9 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-060 diag
 | diagnosis 1 | windows | `d17d8b4697ac8d85` |
 | step 1 | windows | `b55f7acdc7a8d187` |
 | step 2 | windows | `02fc62472a5f4efd` |
-| step 3 | windows | `b3b9d4625cefffb2` |
-| step 4 | windows | `7639ffc0ea7630b1` |
+| step 3 | windows | `adc82c49f0feabf8` |
+| step 4 | windows | `3b001bcee348756e` |
 | step 5 | windows | `bbadfbe2a2b7819f` |
 | validation 1 | windows | `e252eac699e022ce` |
-| rollback 1 | windows | `0672d56d43be0227` |
+| restore 1 | windows | `c2e8d4812ba5d3b7` |
+| restore 2 | windows | `6927a8c649c360d0` |

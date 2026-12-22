@@ -72,8 +72,12 @@ On failure: continue
 
 ### Step 3: Update SELinux policy packages (RPM-based systems)
 
+> Note: if SELinux is Enforcing, this step switches it to Permissive only while the policy packages update, and switches it back as soon as the update ends. The original mode is also recorded first, so Restore After Patching can put it back if the step was cut off before it could (for example by a command timeout).
+
 ```bash
-if command -v setenforce &>/dev/null; then ORIG=$(getenforce); ( trap 'setenforce "$ORIG" 2>/dev/null; echo "SELinux restored to: $(getenforce) (original: $ORIG)"' EXIT; if [ "$ORIG" = "Enforcing" ]; then setenforce 0 && echo "Temporarily permissive for policy update (was $ORIG)"; else echo "SELinux mode is $ORIG - not changing"; fi; yum update -y selinux-policy selinux-policy-targeted 2>&1 | tail -5 ); echo "SELinux mode: $(getenforce)"; else echo "SELinux not available"; fi
+install -d -m 0700 -o root -g root /var/lib/patch-remediation || exit 1
+S=/var/lib/patch-remediation/sop027-selinux.txt
+if command -v setenforce &>/dev/null; then ORIG=$(getenforce); ( trap 'setenforce "$ORIG" 2>/dev/null; [ "$(getenforce)" = "$ORIG" ] && rm -f "$S"; echo "SELinux restored to: $(getenforce) (original: $ORIG)"' EXIT; if [ "$ORIG" = "Enforcing" ]; then [ -e "$S" ] || echo "$ORIG" > "$S"; setenforce 0 && echo "Temporarily permissive for policy update (was $ORIG)"; else echo "SELinux mode is $ORIG - not changing"; fi; yum update -y selinux-policy selinux-policy-targeted 2>&1 | tail -5 ); echo "SELinux mode: $(getenforce)"; else echo "SELinux not available"; fi
 ```
 
 Expected output: "SELinux restored to: Enforcing"
@@ -81,11 +85,15 @@ On failure: continue
 
 ### Step 4: Fix AppArmor denial for specific profile (Debian-based systems)
 
+> Note: this step puts only the one profile named in the denial into complain mode, and only if it is in enforce mode now. It records that profile first; the profile stays in complain mode through the patch Scan and Install, and Restore After Patching puts it back into enforce mode after the Install (whether it succeeded or failed) and straight away if remediation aborts. Profiles that were already in complain mode are never touched.
+
 ```bash
-if command -v aa-status &>/dev/null; then PROFILE=$(journalctl -u apparmor --no-pager -n 50 2>/dev/null | grep -oP 'apparmor="DENIED".*profile="\K[^"]+' | sort -u | head -1); if [ -n "$PROFILE" ]; then aa-complain "$PROFILE" 2>/dev/null; echo "Set complain: $PROFILE"; else echo "No specific denied profile found"; fi; else echo "AppArmor not available"; fi
+install -d -m 0700 -o root -g root /var/lib/patch-remediation || exit 1
+T=/var/lib/patch-remediation/sop027-apparmor.txt
+if command -v aa-status &>/dev/null; then PROFILE=$(journalctl -k --no-pager -n 200 2>/dev/null | grep -oP 'apparmor="DENIED".*profile="\K[^"]+' | sort -u | head -1); if [ -z "$PROFILE" ]; then echo "No specific denied profile found"; elif aa-status 2>/dev/null | awk '/profiles are in enforce mode/{f=1;next} /profiles are in /{f=0} f{sub(/^[ \t]+/,"");print}' | grep -qxF -- "$PROFILE"; then touch "$T"; grep -qxF -- "$PROFILE" "$T" || echo "$PROFILE" >> "$T"; aa-complain "$PROFILE" 2>/dev/null && echo "Set complain: $PROFILE (recorded in $T)" || echo "ERROR: could not set $PROFILE to complain"; else echo "Profile $PROFILE is not in enforce mode - not changing it"; fi; else echo "AppArmor not available"; fi
 ```
 
-Expected output: Profile name set to complain or "AppArmor not available"
+Expected output: "Set complain: ... (recorded in ...)", "No specific denied profile found", "Profile ... is not in enforce mode - not changing it" or "AppArmor not available"
 On failure: continue
 
 ### Step 5: Validate denial is resolved and system is ready for next patch cycle
@@ -97,15 +105,6 @@ if command -v setenforce &>/dev/null; then echo "SELinux: $(getenforce)"; DENIAL
 Expected output: "No active denials" and "SELINUX/APPARMOR BLOCK RESOLVED - ready for next patch cycle"
 On failure: abort
 
-### Step 6: Restore AppArmor enforce mode for modified profile
-
-```bash
-if command -v aa-enforce &>/dev/null; then PROFILE=$(journalctl -u apparmor --no-pager -n 50 2>/dev/null | grep -oP 'apparmor="DENIED".*profile="\K[^"]+' | sort -u | head -1); if [ -n "$PROFILE" ]; then aa-enforce "$PROFILE" 2>/dev/null; echo "Restored enforce: $PROFILE"; else echo "No specific denied profile identified - NOT running 'aa-enforce /etc/apparmor.d/*' (that would re-enforce every profile, including ones deliberately left in complain mode). Re-enforce only the profile that was set to complain in Step 4, e.g. aa-enforce PROFILE"; fi; fi
-```
-
-Expected output: "Restored enforce: ..." or the note to re-enforce only the specific profile
-On failure: continue
-
 ## Validation
 
 ```bash
@@ -114,12 +113,40 @@ if command -v getenforce &>/dev/null; then echo "SELinux: $(getenforce)"; DENIAL
 
 Expected: "Security policy OK" with no new denials
 
-## Rollback
+## Restore After Patching
+
+Run these steps after the patch Install has finished — whether it succeeded or failed — and also straight away if remediation aborts. They undo only what this SOP changed, using the tracking files it wrote.
+
+### Restore Step 1: Put the AppArmor profile changed in Step 4 back into enforce mode
 
 ```bash
-if command -v setenforce &>/dev/null; then setenforce 1; echo "SELinux re-enforced: $(getenforce)"; fi
-if command -v aa-enforce &>/dev/null; then aa-enforce /etc/apparmor.d/* 2>/dev/null; echo "AppArmor re-enforced"; fi
+T=/var/lib/patch-remediation/sop027-apparmor.txt
+if [ ! -e "$T" ] && [ ! -L "$T" ]; then echo "Nothing to restore: no AppArmor profile was changed ($T not found)"; exit 0; fi
+if [ -L "$T" ] || [ ! -f "$T" ] || [ "$(stat -c %u "$T")" != 0 ]; then echo "NOT RESTORED: $T is not a root-owned file - not trusting it; check by hand"; exit 1; fi
+FAIL=0
+while IFS= read -r PROFILE; do [ -n "$PROFILE" ] || continue; if aa-enforce "$PROFILE" >/dev/null 2>&1 && aa-status 2>/dev/null | awk '/profiles are in enforce mode/{f=1;next} /profiles are in /{f=0} f{sub(/^[ \t]+/,"");print}' | grep -qxF -- "$PROFILE"; then echo "Restored enforce: $PROFILE"; else echo "WARNING: could not put $PROFILE back into enforce mode"; FAIL=1; fi; done < "$T"
+if [ "$FAIL" -eq 0 ]; then rm -f "$T"; echo "SOP-027 APPARMOR PROFILES RESTORED"; else echo "NOT RESTORED: some profiles not restored - $T kept for retry"; exit 1; fi
 ```
+
+Expected output: "SOP-027 APPARMOR PROFILES RESTORED" or "Nothing to restore"
+On failure: continue
+
+### Restore Step 2: Make sure SELinux is back in the mode Step 3 found it in
+
+```bash
+S=/var/lib/patch-remediation/sop027-selinux.txt
+if [ ! -e "$S" ] && [ ! -L "$S" ]; then echo "Nothing to restore: SELinux mode was restored by Step 3 or never changed ($S not found)"; exit 0; fi
+if [ -L "$S" ] || [ ! -f "$S" ] || [ "$(stat -c %u "$S")" != 0 ]; then echo "NOT RESTORED: $S is not a root-owned file - not trusting it; check by hand"; exit 1; fi
+ORIG=$(head -1 "$S"); case "$ORIG" in Enforcing|Permissive) ;; *) echo "NOT RESTORED: unexpected mode '$ORIG' in $S; check by hand"; exit 1;; esac
+setenforce "$ORIG" 2>/dev/null; if [ "$(getenforce)" = "$ORIG" ]; then rm -f "$S"; echo "SOP-027 SELINUX RESTORED: $ORIG"; else echo "NOT RESTORED: SELinux is $(getenforce), was $ORIG - $S kept for retry"; exit 1; fi
+```
+
+Expected output: "SOP-027 SELINUX RESTORED: Enforcing" or "Nothing to restore"
+On failure: continue
+
+## Rollback
+
+Run the steps in Restore After Patching. They put back only the AppArmor profile and SELinux mode this SOP changed; never run `setenforce 1` or `aa-enforce /etc/apparmor.d/*`, which would also change profiles and modes the customer chose.
 
 ## Escalation
 
@@ -139,9 +166,9 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-027 diag
 | diagnosis 1 | linux | `6ace6cf069c3a572` |
 | step 1 | linux | `9883e0e019fd68c6` |
 | step 2 | linux | `19ffd3c4920188e2` |
-| step 3 | linux | `0187ad4661972fd1` |
-| step 4 | linux | `4de2f6118b3448c7` |
+| step 3 | linux | `40d4153d2edf9dbf` |
+| step 4 | linux | `794fa8b72b77a5ce` |
 | step 5 | linux | `c27859d70e5170af` |
-| step 6 | linux | `6a35292be0fd0073` |
 | validation 1 | linux | `b557619a751830a1` |
-| rollback 1 | linux | `7e9844a92ba5469a` |
+| restore 1 | linux | `f0df02b935620511` |
+| restore 2 | linux | `44d523693acd8c96` |

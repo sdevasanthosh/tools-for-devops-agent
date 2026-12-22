@@ -78,16 +78,16 @@ for KEY in /etc/pki/rpm-gpg/RPM-GPG-KEY-*; do rpm --import "$KEY" 2>/dev/null; d
 Expected output: "RPM keys imported: N keys in keyring"
 On failure: continue
 
-### Step 3: Fix Ubuntu/Debian key issues (if applicable)
+### Step 3: Report missing Ubuntu/Debian repository keys (if applicable)
 
 ```bash
-if command -v apt-key &>/dev/null; then KEYS=$(apt-get update 2>&1 | grep NO_PUBKEY | awk '{print $NF}' | sort -u | tr '\n' ' '); if [ -n "${KEYS// /}" ]; then timeout 30 apt-key adv --keyserver keyserver.ubuntu.com --recv-keys $KEYS 2>/dev/null; apt-get update 2>/dev/null; echo "APT keys fixed"; else echo "No NO_PUBKEY keys reported - nothing to import"; fi; else echo "Not APT-based"; fi
+if command -v apt-get &>/dev/null; then KEYS=$(apt-get update 2>&1 | grep -o 'NO_PUBKEY [0-9A-Fa-f]*' | awk '{print $2}' | sort -u | tr '\n' ' '); if [ -n "${KEYS// /}" ]; then echo "MISSING APT KEYS: $KEYS"; echo "MANUAL ACTION: install each key from its repository vendor's official source and check its fingerprint - this SOP does not fetch keys from a public keyserver"; exit 1; else echo "No NO_PUBKEY keys reported - nothing to import"; fi; else echo "Not APT-based"; fi
 ```
 
-Expected output: "APT keys fixed", "No NO_PUBKEY keys reported - nothing to import", or "Not APT-based"
-On failure: continue
+Expected output: "No NO_PUBKEY keys reported - nothing to import" or "Not APT-based"
+On failure ("MISSING APT KEYS: ..."): this step intentionally exits 1. Abort and escalate with the key IDs it reported; do not continue to the following steps.
 
-Note: only invoke `apt-key adv --recv-keys` when NO_PUBKEY keys were actually reported (an empty key list would otherwise import nothing or hang), and the keyserver fetch is bounded with `timeout 30`. `apt-key` is deprecated and modern apt (Debian 11+/Ubuntu 22.04+) may ignore keys added this way; the durable fix is to install the key as a de-armored file under `/etc/apt/trusted.gpg.d/` (or reference it via `signed-by=` in the repo's `.list`/`.sources` entry).
+Note: this step only reports. It doesn't import a key by the ID the repository asks for from a public keyserver, because anyone can publish a key with a given ID there, and trusting it would let a tampered repository pass signature checks. Install the vendor's key as a de-armored file under `/etc/apt/keyrings/` (or `/etc/apt/trusted.gpg.d/`) and reference it with `signed-by=` in the repository's `.list`/`.sources` entry, after checking its fingerprint against the vendor's published one.
 
 ### Step 4: Clean and refresh repository metadata
 
@@ -127,7 +127,7 @@ echo "No rollback required - GPG key imports are additive and safe"
 
 If the correct GPG key cannot be found or imported:
 - The repository vendor may have rotated keys without updating the rpm-gpg package
-- As a temporary workaround (not recommended for production), set `gpgcheck=0` in the specific repo file, patch, then re-enable
+- Don't disable signature checking to get past the error (`gpgcheck=0`, `--nogpgcheck`, `[trusted=yes]` or `--allow-unauthenticated`): it lets unsigned or tampered packages install. Escalate to the repository owner instead
 - For Amazon Linux repos, reinstall the `system-release` package which contains the current GPG keys
 - Contact the third-party repo maintainer if their key has expired
 
@@ -142,7 +142,7 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-009 diag
 | diagnosis 2 | linux | `0d18f9d9a1ff3b65` |
 | step 1 | linux | `b1020863265e69da` |
 | step 2 | linux | `af06b45233231406` |
-| step 3 | linux | `f0ad4eaf199684e0` |
+| step 3 | linux | `dcf8dd799e2caec3` |
 | step 4 | linux | `ba1e6145b46b1300` |
 | step 5 | linux | `9a58527b46e8d3ba` |
 | validation 1 | linux | `84c5069cca000af9` |

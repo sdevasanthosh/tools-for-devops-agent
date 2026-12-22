@@ -71,17 +71,25 @@ On failure: go to Step 2
 
 ### Step 2: Fix IMDS connectivity (iptables rules may block)
 
+> Note: an iptables rule that drops traffic to IMDS can be a deliberate control (for example, to keep containers or other local processes from reaching the instance's credentials). This step removes it only for the patch window: it records the rule's position first, and Restore After Patching puts the rule back after the patch Install (whether it succeeded or failed) and straight away if remediation aborts. Removing it for good is the customer's decision.
+
 ```bash
-if iptables -C OUTPUT -d 169.254.169.254 -j DROP 2>/dev/null; then iptables -D OUTPUT -d 169.254.169.254 -j DROP && echo "IMDS unblocked" || echo "ERROR: failed to delete blocking rule"; else echo "No blocking rule found"; fi
+install -d -m 0700 -o root -g root /var/lib/patch-remediation || exit 1
+T=/var/lib/patch-remediation/sop007-imds-rule.txt
+if iptables -C OUTPUT -d 169.254.169.254 -j DROP 2>/dev/null; then POS=$(iptables -S OUTPUT | grep -v '^-P' | grep -n -x -- '-A OUTPUT -d 169.254.169.254/32 -j DROP' | head -1 | cut -d: -f1); [ -n "$POS" ] || POS=1; [ -e "$T" ] || echo "$POS" > "$T"; iptables -D OUTPUT -d 169.254.169.254 -j DROP && echo "IMDS unblocked for the patch window (rule position $POS recorded in $T)" || echo "ERROR: failed to delete blocking rule"; else echo "No blocking rule found"; fi
 ```
 
-Expected output: "IMDS unblocked" or "No blocking rule found"
+Expected output: "IMDS unblocked for the patch window (...)" or "No blocking rule found"
 On failure: continue
 
-### Step 3: Remove stale credential files that override instance profile
+### Step 3: Remove a stale root credential file that overrides the instance profile
+
+> Note: the SSM Agent and Patch Manager run as root, so only `/root/.aws/credentials` can override the instance profile for patching; other users' credential files are left alone. Moving the file is the fix itself, so it isn't undone after patching. The move is recorded, and Rollback puts the file back.
 
 ```bash
-for USER_HOME in /root /home/*; do if [ -f "$USER_HOME/.aws/credentials" ]; then mv "$USER_HOME/.aws/credentials" "$USER_HOME/.aws/credentials.bak.$(date +%s)"; echo "Moved $USER_HOME/.aws/credentials"; fi; done; echo "Stale creds cleared"
+install -d -m 0700 -o root -g root /var/lib/patch-remediation || exit 1
+T=/var/lib/patch-remediation/sop007-credentials.txt; F=/root/.aws/credentials
+if [ -f "$F" ] && [ ! -L "$F" ]; then BAK="$F.bak.$(date +%s)"; echo "$F $BAK" >> "$T"; mv "$F" "$BAK" && echo "Moved $F to $BAK (recorded in $T)"; else echo "No $F to move"; fi; echo "Stale creds cleared"
 ```
 
 Expected output: "Stale creds cleared"
@@ -122,10 +130,35 @@ aws sts get-caller-identity --output text && echo "CREDENTIALS OK"
 
 Expected: Account ID, ARN, UserId followed by "CREDENTIALS OK"
 
-## Rollback
+## Restore After Patching
+
+Run these steps after the patch Install has finished — whether it succeeded or failed — and also straight away if remediation aborts. They undo only what this SOP changed, using the tracking files it wrote.
+
+### Restore Step 1: Put back the IMDS iptables rule removed in Step 2
 
 ```bash
-for BAK in /root/.aws/credentials.bak.* /home/*/.aws/credentials.bak.*; do if [ -f "$BAK" ]; then ORIG="${BAK%.bak.*}"; mv "$BAK" "$ORIG"; echo "Restored $ORIG"; fi; done
+T=/var/lib/patch-remediation/sop007-imds-rule.txt
+if [ ! -e "$T" ] && [ ! -L "$T" ]; then echo "Nothing to restore: no change recorded ($T not found)"; exit 0; fi
+if [ -L "$T" ] || [ ! -f "$T" ] || [ "$(stat -c %u "$T")" != 0 ]; then echo "NOT RESTORED: $T is not a root-owned file - not trusting it; check by hand"; exit 1; fi
+POS=$(head -1 "$T"); case "$POS" in ''|*[!0-9]*) POS=1;; esac
+if iptables -C OUTPUT -d 169.254.169.254 -j DROP 2>/dev/null; then rm -f "$T"; echo "IMDS block already present - nothing to restore"; exit 0; fi
+N=$(iptables -S OUTPUT | grep -vc '^-P'); [ "$POS" -gt $((N+1)) ] && POS=$((N+1))
+if iptables -I OUTPUT "$POS" -d 169.254.169.254 -j DROP; then rm -f "$T"; echo "SOP-007 IMDS BLOCK RESTORED (OUTPUT rule $POS)"; else echo "NOT RESTORED: could not re-add the IMDS DROP rule - $T kept for retry"; exit 1; fi
+```
+
+Expected output: "SOP-007 IMDS BLOCK RESTORED (...)" or "Nothing to restore"
+On failure: continue
+
+## Rollback
+
+Run the steps in Restore After Patching, then put back the credential file Step 3 moved:
+
+```bash
+T=/var/lib/patch-remediation/sop007-credentials.txt
+if [ ! -e "$T" ] && [ ! -L "$T" ]; then echo "Nothing to roll back: no credential file was moved ($T not found)"; exit 0; fi
+if [ -L "$T" ] || [ ! -f "$T" ] || [ "$(stat -c %u "$T")" != 0 ]; then echo "NOT RESTORED: $T is not a root-owned file - not trusting it; check by hand"; exit 1; fi
+FAIL=0; while read -r ORIG BAK; do if [ -e "$ORIG" ]; then echo "WARNING: $ORIG exists again - not overwriting it with $BAK"; FAIL=1; elif [ -f "$BAK" ] && mv "$BAK" "$ORIG"; then echo "Restored $ORIG"; else echo "WARNING: could not restore $ORIG from $BAK"; FAIL=1; fi; done < "$T"
+if [ "$FAIL" -eq 0 ]; then rm -f "$T"; echo "Credentials restored"; else echo "NOT RESTORED: $T kept for retry"; exit 1; fi
 ```
 
 ## Escalation
@@ -146,10 +179,11 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-007 diag
 | diagnosis 1 | linux | `7b02a8da55a840ca` |
 | diagnosis 2 | linux | `f0cec3305b5afc8a` |
 | step 1 | linux | `b3b17e48974db4ad` |
-| step 2 | linux | `53525200b37fe37e` |
-| step 3 | linux | `0a362330653d7080` |
+| step 2 | linux | `181d79d17a5edfe4` |
+| step 3 | linux | `4620de2c0d6eef6d` |
 | step 4 | linux | `9097e341b59ed3ed` |
 | step 5 | linux | `652e0bcdb315c8af` |
 | step 6 | linux | `8809826bbe2fa371` |
 | validation 1 | linux | `2485fff4d3e477a2` |
-| rollback 1 | linux | `62eb407aafa58f15` |
+| restore 1 | linux | `a7855b3a7451c974` |
+| rollback 1 | linux | `1fd855e6bd137729` |

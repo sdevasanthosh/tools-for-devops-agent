@@ -201,10 +201,10 @@
     "linux": "b3b17e48974db4ad22f8d4b1326e0d374db43db880a7f32c4dfdecc9d9c70993"
    },
    "step 2": {
-    "linux": "53525200b37fe37e3bb3e915d6a4ee9f1df683750a0996920a44bbb6c871f5bc"
+    "linux": "181d79d17a5edfe4f6ca36d982a12645bf34adb1c9eed788bb8e480af407153e"
    },
    "step 3": {
-    "linux": "0a362330653d70807738a8cde6f4e625e73f21031d53e1e18d2cf4c56397a8e3"
+    "linux": "4620de2c0d6eef6d18616a6db4280f41e6d38b8812ff7e1198096d7bf05c2f25"
    },
    "step 4": {
     "linux": "9097e341b59ed3ed0a69eece256c37ec0728880f8336ffcefcda937451e3e948"
@@ -218,8 +218,11 @@
    "validation 1": {
     "linux": "2485fff4d3e477a2b176599e3b65029723a97f95728d9ba8bc005886b8bac283"
    },
+   "restore 1": {
+    "linux": "a7855b3a7451c97454b292088db893a14490bc360647e58e80cc70a49cc77bfd"
+   },
    "rollback 1": {
-    "linux": "62eb407aafa58f15e88ae0415121b42a2db9965f6da46f49a7ab8fb55be6a774"
+    "linux": "1fd855e6bd1377298c55d7fdfe0b10b51e16a777470f3881dfc29121bdf0a680"
    }
   },
   "SOP-008": {
@@ -265,7 +268,7 @@
     "linux": "af06b45233231406f76b81612dbe4f8d396fbfcb5f265fc26962323dffa9196b"
    },
    "step 3": {
-    "linux": "f0ad4eaf199684e00a086919a31abe5f74e495c8477af27cfd890366fbac2b80"
+    "linux": "dcf8dd799e2caec3a34e0b8a7db553f2b5bd3c4f9b7575341ab031079fcbedd0"
    },
    "step 4": {
     "linux": "ba1e6145b46b1300a6006186d95a273453f0f42581d3502ef43693c88344a213"
@@ -666,22 +669,22 @@
     "linux": "19ffd3c4920188e28dcb61605005c234a31e2712a19c72b09a77043832f306f3"
    },
    "step 3": {
-    "linux": "0187ad4661972fd187712410698ffb6f63db6f995a04e058dc40fc19768844a9"
+    "linux": "40d4153d2edf9dbf10d2c43b1bba6a684438df4130c49a1cab5e4583d4016274"
    },
    "step 4": {
-    "linux": "4de2f6118b3448c78765ccfa70658c557c49766b9bf93a0050b682977f2cfdb8"
+    "linux": "794fa8b72b77a5ce4ba0c7b576fab4602e7baada8eab09e2d0cf14b86c4bceed"
    },
    "step 5": {
     "linux": "c27859d70e5170afa50fd5c8e5fad893872d223d66ff24b53ba6624508d655c8"
    },
-   "step 6": {
-    "linux": "6a35292be0fd00730bb04dd1434ec1e3182e8e960ce0e98f956208dc55a3ac2f"
-   },
    "validation 1": {
     "linux": "b557619a751830a1c5c132836d9ee1767f834d1686b8db709ab199f76082bf77"
    },
-   "rollback 1": {
-    "linux": "7e9844a92ba5469a93ec0263768d4e7aad9ba5b46a095851e0d30ae3959ea73f"
+   "restore 1": {
+    "linux": "f0df02b935620511fd4a3c05a110a446533ba122abae905cf55c9c27761f5cd0"
+   },
+   "restore 2": {
+    "linux": "44d523693acd8c96e01c6ef2fa37838d2c14cc76b489f8fdf8d88eb4d3f48499"
    }
   },
   "SOP-028": {
@@ -1575,10 +1578,10 @@
     "windows": "02fc62472a5f4efd9bd54112fbe43e0569ebf05e55a3b73d8e2f7a1d40f844fc"
    },
    "step 3": {
-    "windows": "b3b9d4625cefffb2427d070d1e37b8caa7d0bddadcecfebea4e4efb3e47f48a8"
+    "windows": "adc82c49f0feabf80530f7ad645ffa2f15ca023e2da2e88b42327dbe8481d308"
    },
    "step 4": {
-    "windows": "7639ffc0ea7630b165a10cabe87130e9016733e4a18f8d67e5ca30f9d423b281"
+    "windows": "3b001bcee348756ee922e318b7c05e48411050afc5d2942af3d525e9eb2225f5"
    },
    "step 5": {
     "windows": "bbadfbe2a2b7819f857378a1c6f3498c2025ace4f0d9e33398d0a34963224100"
@@ -1586,8 +1589,11 @@
    "validation 1": {
     "windows": "e252eac699e022cefa09aa11310cece964eb0c78dd76ae9b891343b5f42fcbb6"
    },
-   "rollback 1": {
-    "windows": "0672d56d43be0227aa7c0bdb683842b8038b822651c71e2fd05e20f104d2c296"
+   "restore 1": {
+    "windows": "c2e8d4812ba5d3b73d5d952476d48224595c1edd37b4415482c4cfc101554f48"
+   },
+   "restore 2": {
+    "windows": "6927a8c649c360d084610b450c26da42f2123ab6b0a32ec7a66e6b7fac5203f3"
    }
   },
   "SOP-061": {

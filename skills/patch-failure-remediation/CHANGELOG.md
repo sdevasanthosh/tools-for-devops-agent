@@ -27,3 +27,8 @@
 - Scoped elevated-role CloudFormation template (Run Command on three AWS-owned documents, only on
   instances tagged DevOpsAgentPatchRemediation=true, one Agent Space).
 - The operator notes the audit's start time before the first command; the audit checks every script sent since then.
+- SOPs that loosen a security control record the prior state and put it back in Restore After
+  Patching: SOP-060 (network profile, firewall rule), SOP-007 (IMDS iptables rule) and SOP-027
+  (SELinux mode, AppArmor profile). SOP-027's Rollback no longer forces SELinux to Enforcing or
+  re-enforces every AppArmor profile. SOP-009 no longer imports APT keys from a public keyserver or
+  suggests `gpgcheck=0`; missing keys are reported and escalated.
