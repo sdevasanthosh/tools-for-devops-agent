@@ -534,7 +534,7 @@
     "windows": "2c2426ba1ecec80558b11b4d4d7ec531fdac28fa70920e022d34af528a846e6d"
    },
    "step 2": {
-    "windows": "fcd0c5cd5530f3d697db0d27c7711d9ba2b6dbea2d32b6d0ac9e15e8fae3feea"
+    "windows": "f48d5ee8ed83a6e89ec6812ea09e7080af2ff747cb7f4ba10c0f1914291d3c62"
    },
    "step 3": {
     "windows": "1a73aa8b0705d38dc6977016f9feb3dcfa75e49730ac7d1b5c1c2236e56e7b07"
@@ -542,8 +542,8 @@
    "validation 1": {
     "windows": "bafd0f5a3598101eb4c9790cc81aa19554ed407f89a2b3a510793114f93bed5c"
    },
-   "rollback 1": {
-    "windows": "0eecedc221cf160a7a677f5a90b30ee8e5a0f585d2b78f1955cab8f0e2fe953d"
+   "restore 1": {
+    "windows": "589d2acd7efb4777477b742a16c23dda1b8f018bc6c2c9aa58a4633971bf0b53"
    }
   },
   "SOP-022": {
@@ -837,10 +837,10 @@
     "linux": "62d0d465e7765696c8a4a46d5a75eb04ee575e7227dd85908ecd3d52dc0c49e1"
    },
    "step 3": {
-    "linux": "c2c56451fe8dc6754da4f8b2ee8e898b098102cfe93fefb88f4dd98fd5ab53f4"
+    "linux": "ce08b1f01aff3fdd904331f214edc26a2f26be6c56b5ce7ac22657742a30ecff"
    },
    "step 4": {
-    "linux": "dc7f2542e82d426f6182d36c337a4cd19c7b435e75d783b1e16414c8f4199d5c"
+    "linux": "6dc581518d0c356bc1b44917a653f1447a9fccc02e95e73aeca43e0d4c2f5784"
    },
    "step 5": {
     "linux": "28c11a494b18a4201d8dab7cdd6982a640455355fa7a90e882721e2cfba28fdd"
@@ -851,8 +851,11 @@
    "validation 1": {
     "linux": "786734a0648b45c0c158a053ed5bfe5f7ab9429b523dab61a7719b207a5ec4f3"
    },
-   "rollback 1": {
-    "linux": "5617bb0d2ad0f1cfc8079ffaef6cec76878ebedf898ae817ddb739e9107c4b92"
+   "restore 1": {
+    "linux": "bd0931ee94baeb9de66cbbd29775df54092f817ab20a4faf50b7e0e0fefc7a0f"
+   },
+   "restore 2": {
+    "linux": "9394f70e6342e6bcaea680f9c706f5b1384e16635632093757d3b61d324472c0"
    }
   },
   "SOP-034": {
@@ -1728,19 +1731,22 @@
     "windows": "ed63599d12eca87b3b599b5eb02c9e90ea3fca102b7b3e47d18447db73998c3d"
    },
    "step 2": {
-    "windows": "3a9c6a59211dd14361e6189c400f1e825dec1958764d068e8e229b8005ab861f"
+    "windows": "463f434496d3acc1d719ecee5b5f02aeb62103930fae645f262a01a0b5fccedc"
    },
    "step 3": {
-    "windows": "884a07d397344e0bfb5ee4425928a121f7ba2dd8d132a878d230cbda0283dc5b"
+    "windows": "5058b635f74eee0522f0ecb79c7c457339b22964adab047f93959026fed1f958"
    },
    "step 4": {
-    "windows": "e927cdc36fa45536e002c05f976a730659368eb2adf8d524264a3b3ceb654401"
+    "windows": "defc8b5ff0a113b709375526cdd5b04bfce490b92825617130a4c3006d4196b2"
    },
    "step 5": {
     "windows": "540e5bd66110b9cfee9f6677e6eec82f1ff254ced8e8b8a1468156f9374dbb85"
    },
    "validation 1": {
     "windows": "2acdc2f624f2d1bc080428c89a1f0344c9eec0e6c9fb67cec8f779db16763a63"
+   },
+   "rollback 1": {
+    "windows": "3dc138ea1215e1b8bf9148755d6a3f6f9fbcf74514955ebe06706564df209551"
    }
   },
   "SOP-067": {
@@ -1797,13 +1803,13 @@
     "windows": "52354870a11ddc5620c09e028a46832f4822625aedf143cc38461e92159c4f41"
    },
    "step 2": {
-    "windows": "4e9933c0ee02b22d2c91a8e1cba42abebc6b0688527de64c1fee1d05b8e939e4"
+    "windows": "9ffc979d4972baa1c7092fa39666bdb8943e461787df2ed3ecad5169bad6baf3"
    },
    "step 3": {
-    "windows": "26c26195ec59947acc68dfcc10eda3edf6cfd1bf09e9d2b0c2ec44f7d3b92d65"
+    "windows": "e4786d523de7fc86d7a9232fbdac3642ede81a32d53b412d88f0dd6ecacdd7f7"
    },
    "step 4": {
-    "windows": "7e14c134b8237f9ef09321e331165ad6dce0fa1552df41581b8f1f4cac1ac506"
+    "windows": "fc63993a8377db59edf9c79d692438e45f33c690415a3dd9f2c7ce1fe54465e6"
    },
    "step 5": {
     "windows": "be35cdec175ce76cb2c2232c33226e48f864bf19c659e2108e2879878e0950fd"
@@ -1811,8 +1817,8 @@
    "validation 1": {
     "windows": "037e68c2d1ef2472fb039f1732446e28fa61ad99e5cedd33f4bdcf697cb862e5"
    },
-   "rollback 1": {
-    "windows": "fd6b8ab23a9644b7f3020e710f09209bb437929718c9399c17a153d183494809"
+   "restore 1": {
+    "windows": "eda8f402fb6ed7bbb8462d91dabdb6f46838b26616cb0e1521e582fe15a257da"
    }
   },
   "SOP-070": {
@@ -1907,13 +1913,16 @@
     "windows": "f372cd7f316945dfe58304929962d41b39518738571c901656ff64f31aff3a25"
    },
    "step 4": {
-    "windows": "51b7b1e82b7c966635a62f4b194bbf492bfa69d25583b1d257daabd5098d0dde"
+    "windows": "452d28504bb413f920d73e0223975aaafadc9d6642bb29dfb4ff84352f86805c"
    },
    "step 5": {
     "windows": "6bdbe1a4fd447bf61a1f428a52e86d238255593d8c9e9032ddbd806e0f2f7fca"
    },
    "validation 1": {
     "windows": "eea1bef243ce459094d0717577d42367ade3aaa906c1a947648b3c9b22f1668e"
+   },
+   "restore 1": {
+    "windows": "a0432bd86053754c722e6499c90f9d00f3ddd52ec3e6303cf00e2851aef558b5"
    }
   },
   "SOP-074": {

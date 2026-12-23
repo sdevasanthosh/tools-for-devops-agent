@@ -76,22 +76,60 @@ On failure: continue
 
 ### Step 2: Set WinHTTP proxy bypass for Windows Update endpoints
 
+> Note: the proxy can be a required egress control, so this step changes it only for the patch window. It records the original WinHTTP setting first and adds the Windows Update endpoints to the existing bypass list (it never drops the customer's entries). Restore After Patching puts the original setting back after the patch Install (whether it succeeded or failed) and straight away if remediation aborts.
+
 ```powershell
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+if (-not (Test-Path $trackDir)) { New-Item -ItemType Directory -Path $trackDir -Force | Out-Null }
+# Restore trusts what this folder holds, so only SYSTEM and Administrators may own or change it
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+if (-not (Test-Trusted $trackDir)) { throw "$trackDir is not owned by SYSTEM or Administrators - not using it; check it by hand" }
+$acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in $trusted) { $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
+Set-Acl -LiteralPath $trackDir -AclObject $acl
+Get-ChildItem -LiteralPath $trackDir -Recurse -Force | Where-Object { -not (Test-Trusted $_.FullName) } | ForEach-Object { throw "$($_.FullName) is not owned by SYSTEM or Administrators - not using $trackDir; check it by hand" }
+$trackFile = Join-Path $trackDir 'sop069-proxy.json'
+function Save-RegState([string]$File, [string]$Path, [string]$Name) {
+    # Record whether the value existed, its original value and type. An entry already recorded is never overwritten.
+    $entries = @()
+    if (Test-Path $File) { $entries = @((Get-Content -Raw $File | ConvertFrom-Json).Entries) }
+    if (@($entries | Where-Object { $_.Path -eq $Path -and $_.Name -eq $Name }).Count -gt 0) { return }
+    $state = [ordered]@{ Path = $Path; Name = $Name; KeyExisted = (Test-Path $Path); Existed = $false; Type = $null; Value = $null }
+    if ($state.KeyExisted) {
+        $key = Get-Item -Path $Path
+        if ($key.GetValueNames() -contains $Name) {
+            $state.Existed = $true
+            $state.Type = $key.GetValueKind($Name).ToString()
+            $raw = $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+            if ($state.Type -eq 'Binary') { $raw = [Convert]::ToBase64String([byte[]]$raw) }
+            $state.Value = $raw
+        }
+    }
+    $entries += [pscustomobject]$state
+    ConvertTo-Json -InputObject ([pscustomobject]@{ Entries = @($entries) }) -Depth 5 | Set-Content -Path $File -Encoding UTF8 -ErrorAction Stop
+}
+foreach ($k in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings\Connections', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Internet Settings\Connections')) { Save-RegState -File $trackFile -Path $k -Name 'WinHttpSettings' }
 $currentProxy = & netsh winhttp show proxy 2>&1
 if ($currentProxy -match "Proxy Server") {
     $proxy = ($currentProxy | Select-String "Proxy Server").ToString() -replace ".*:\s+",""
-    $bypass = "*.windowsupdate.microsoft.com;*.update.microsoft.com;*.download.windowsupdate.com;*.download.microsoft.com;169.254.169.254;169.254.169.123"
+    $existingLine = $currentProxy | Select-String "Bypass List"
+    $list = @()
+    if ($existingLine) { $existing = ($existingLine.ToString() -replace ".*:\s+","").Trim(); if ($existing -and $existing -ne '(none)') { $list = @($existing -split ';' | Where-Object { $_ }) } }
+    foreach ($e in @('*.windowsupdate.microsoft.com', '*.update.microsoft.com', '*.download.windowsupdate.com', '*.download.microsoft.com', '169.254.169.254', '169.254.169.123')) { if ($list -notcontains $e) { $list += $e } }
+    $bypass = $list -join ';'
     & netsh winhttp set proxy proxy-server="$proxy" bypass-list="$bypass" 2>&1 | Out-Null
-    Write-Output "Proxy bypass list updated for Windows Update endpoints"
+    Write-Output "Proxy bypass list updated for Windows Update endpoints (existing entries kept; original recorded in $trackFile)"
 } else { Write-Output "No proxy configured — connectivity issue is not proxy-related" }
 ```
 
-Expected output: Bypass list updated or no proxy
+Expected output: "Proxy bypass list updated ..." or "No proxy configured ..."
 On failure: continue
 
 ### Step 3: Import IE proxy settings to WinHTTP (if IE has working config)
 
 ```powershell
+if (-not (Test-Path (Join-Path $env:ProgramData 'PatchRemediation\sop069-proxy.json'))) { throw "Run Step 2 first: it records the original WinHTTP setting that Restore After Patching puts back" }
 $ieSetting = Get-ItemProperty 'Registry::HKEY_USERS\.DEFAULT\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
 if (-not $ieSetting) {
     # Try importing from current user
@@ -106,12 +144,43 @@ On failure: continue
 ### Step 4: Configure proxy for SYSTEM account (LocalSystem IE settings)
 
 ```powershell
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+if (-not (Test-Path $trackDir)) { New-Item -ItemType Directory -Path $trackDir -Force | Out-Null }
+# Restore trusts what this folder holds, so only SYSTEM and Administrators may own or change it
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+if (-not (Test-Trusted $trackDir)) { throw "$trackDir is not owned by SYSTEM or Administrators - not using it; check it by hand" }
+$acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in $trusted) { $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
+Set-Acl -LiteralPath $trackDir -AclObject $acl
+Get-ChildItem -LiteralPath $trackDir -Recurse -Force | Where-Object { -not (Test-Trusted $_.FullName) } | ForEach-Object { throw "$($_.FullName) is not owned by SYSTEM or Administrators - not using $trackDir; check it by hand" }
+$trackFile = Join-Path $trackDir 'sop069-proxy.json'
+function Save-RegState([string]$File, [string]$Path, [string]$Name) {
+    # Record whether the value existed, its original value and type. An entry already recorded is never overwritten.
+    $entries = @()
+    if (Test-Path $File) { $entries = @((Get-Content -Raw $File | ConvertFrom-Json).Entries) }
+    if (@($entries | Where-Object { $_.Path -eq $Path -and $_.Name -eq $Name }).Count -gt 0) { return }
+    $state = [ordered]@{ Path = $Path; Name = $Name; KeyExisted = (Test-Path $Path); Existed = $false; Type = $null; Value = $null }
+    if ($state.KeyExisted) {
+        $key = Get-Item -Path $Path
+        if ($key.GetValueNames() -contains $Name) {
+            $state.Existed = $true
+            $state.Type = $key.GetValueKind($Name).ToString()
+            $raw = $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+            if ($state.Type -eq 'Binary') { $raw = [Convert]::ToBase64String([byte[]]$raw) }
+            $state.Value = $raw
+        }
+    }
+    $entries += [pscustomobject]$state
+    ConvertTo-Json -InputObject ([pscustomobject]@{ Entries = @($entries) }) -Depth 5 | Set-Content -Path $File -Encoding UTF8 -ErrorAction Stop
+}
 $regPath = 'Registry::HKEY_USERS\S-1-5-18\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings'
 if (-not (Test-Path $regPath)) {
     # Load SYSTEM user hive
     $regPath = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Internet Settings'
 }
 # Set proxy bypass for WU in system context
+Save-RegState -File $trackFile -Path $regPath -Name 'ProxyOverride'
 $bypass = (Get-ItemProperty $regPath -Name ProxyOverride -ErrorAction SilentlyContinue).ProxyOverride
 $wuBypass = "*.windowsupdate.microsoft.com;*.update.microsoft.com;169.254.169.254"
 if ($bypass -and $bypass -notmatch "windowsupdate") {
@@ -177,12 +246,61 @@ if ($winhttpBypass -or $regBypass -or $noProxy) { "PROXY REMEDIATION OK" } else 
 
 Expected: "PROXY REMEDIATION OK"
 
-## Rollback
+## Restore After Patching
+
+Run these steps after the patch Install has finished — whether it succeeded or failed — and also straight away if remediation aborts. They undo only what this SOP changed, using the tracking files it wrote.
+
+### Restore Step 1: Put back the original WinHTTP proxy and SYSTEM proxy bypass settings
 
 ```powershell
-& netsh winhttp reset proxy 2>&1 | Out-Null
-Write-Output "WinHTTP proxy configuration reset to direct"
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+$found = 0; $failed = 0
+foreach ($n in @('sop069-proxy.json')) {
+    $trackFile = Join-Path $trackDir $n
+    if (-not (Test-Path $trackFile)) { Write-Output "No tracking file $n - nothing to restore for it"; continue }
+    if (-not ((Test-Trusted $trackDir) -and (Test-Trusted $trackFile))) { $found++; $failed++; Write-Output "NOT RESTORED: $trackFile is not owned by SYSTEM or Administrators - not trusting it; check by hand"; continue }
+    $found++; $fileFailed = $false
+    foreach ($e in @((Get-Content -Raw $trackFile | ConvertFrom-Json).Entries)) {
+        try {
+            if ($e.Existed) {
+                if (-not (Test-Path $e.Path)) { New-Item -Path $e.Path -Force -ErrorAction Stop | Out-Null }
+                $v = $e.Value
+                if ($e.Type -eq 'Binary') { $v = [Convert]::FromBase64String([string]$e.Value) }
+                elseif ($e.Type -eq 'MultiString') { $v = [string[]]@($e.Value) }
+                New-ItemProperty -Path $e.Path -Name $e.Name -Value $v -PropertyType $e.Type -Force -ErrorAction Stop | Out-Null
+                Write-Output "Restored $($e.Path)\$($e.Name) to its original value $($e.Value) ($($e.Type))"
+            } else {
+                Remove-ItemProperty -Path $e.Path -Name $e.Name -ErrorAction SilentlyContinue
+                Write-Output "Removed $($e.Path)\$($e.Name) (it did not exist before)"
+                if (-not $e.KeyExisted -and (Test-Path $e.Path)) {
+                    $k = Get-Item -Path $e.Path
+                    if ($k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) {
+                        Remove-Item -Path $e.Path -Force -ErrorAction SilentlyContinue
+                        Write-Output "Removed key $($e.Path) (it did not exist before)"
+                    }
+                }
+            }
+        } catch {
+            $fileFailed = $true
+            Write-Output "WARNING: could not restore $($e.Path)\$($e.Name): $($_.Exception.Message)"
+        }
+    }
+    if ($fileFailed) { $failed++; Write-Output "Kept $trackFile so this step can be re-run" }
+    else { Remove-Item -Path $trackFile -Force -ErrorAction SilentlyContinue }
+}
+if ($found -eq 0) { Write-Output "NOTHING TO RESTORE: no SOP-069 tracking file found (no proxy setting was changed)" }
+elseif ($failed -eq 0) { Write-Output "SOP-069 PROXY SETTING RESTORED" }
+else { Write-Output "NOT RESTORED: SOP-069 RESTORE INCOMPLETE: $failed tracking file(s) kept"; exit 1 }
 ```
+
+Expected output: "SOP-069 PROXY SETTING RESTORED" or "NOTHING TO RESTORE"
+On failure: continue
+
+## Rollback
+
+Run the steps in Restore After Patching. Don't run `netsh winhttp reset proxy`: it removes the proxy altogether, which leaves the instance with less egress control than it started with.
 
 ## Escalation
 
@@ -203,9 +321,9 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-069 diag
 | --- | --- | --- |
 | diagnosis 1 | windows | `7b74760c4e1a3bad` |
 | step 1 | windows | `52354870a11ddc56` |
-| step 2 | windows | `4e9933c0ee02b22d` |
-| step 3 | windows | `26c26195ec59947a` |
-| step 4 | windows | `7e14c134b8237f9e` |
+| step 2 | windows | `9ffc979d4972baa1` |
+| step 3 | windows | `e4786d523de7fc86` |
+| step 4 | windows | `fc63993a8377db59` |
 | step 5 | windows | `be35cdec175ce76c` |
 | validation 1 | windows | `037e68c2d1ef2472` |
-| rollback 1 | windows | `fd6b8ab23a9644b7` |
+| restore 1 | windows | `eda8f402fb6ed7bb` |

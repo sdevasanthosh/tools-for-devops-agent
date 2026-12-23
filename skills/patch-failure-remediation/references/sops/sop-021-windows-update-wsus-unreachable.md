@@ -99,13 +99,44 @@ Expected: `WSUS_REACHABLE=True` if the transient window has passed.
 
 ### Step 2 (OPTIONAL, REQUIRES APPROVAL): Temporary fallback to Microsoft Update
 
-Only if the customer approves and the instances are allowed to reach public Microsoft Update. **Note:** Group Policy refresh will revert `UseWUServer`; this is a temporary, one-cycle workaround, not a fix.
+Only if the customer approves and the instances are allowed to reach public Microsoft Update. **Note:** this bypasses the update source the customer approved (WSUS) for one patch cycle; it is a workaround, not a fix. The step records the original `UseWUServer` value first, and Restore After Patching puts it back after the patch Install (whether it succeeded or failed) and straight away if remediation aborts, without waiting for a Group Policy refresh.
 
 ```powershell
 # REQUIRES CHANGE APPROVAL — alters update source
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+if (-not (Test-Path $trackDir)) { New-Item -ItemType Directory -Path $trackDir -Force | Out-Null }
+# Restore trusts what this folder holds, so only SYSTEM and Administrators may own or change it
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+if (-not (Test-Trusted $trackDir)) { throw "$trackDir is not owned by SYSTEM or Administrators - not using it; check it by hand" }
+$acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in $trusted) { $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
+Set-Acl -LiteralPath $trackDir -AclObject $acl
+Get-ChildItem -LiteralPath $trackDir -Recurse -Force | Where-Object { -not (Test-Trusted $_.FullName) } | ForEach-Object { throw "$($_.FullName) is not owned by SYSTEM or Administrators - not using $trackDir; check it by hand" }
+$trackFile = Join-Path $trackDir 'sop021-wsus.json'
+function Save-RegState([string]$File, [string]$Path, [string]$Name) {
+    # Record whether the value existed, its original value and type. An entry already recorded is never overwritten.
+    $entries = @()
+    if (Test-Path $File) { $entries = @((Get-Content -Raw $File | ConvertFrom-Json).Entries) }
+    if (@($entries | Where-Object { $_.Path -eq $Path -and $_.Name -eq $Name }).Count -gt 0) { return }
+    $state = [ordered]@{ Path = $Path; Name = $Name; KeyExisted = (Test-Path $Path); Existed = $false; Type = $null; Value = $null }
+    if ($state.KeyExisted) {
+        $key = Get-Item -Path $Path
+        if ($key.GetValueNames() -contains $Name) {
+            $state.Existed = $true
+            $state.Type = $key.GetValueKind($Name).ToString()
+            $raw = $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+            if ($state.Type -eq 'Binary') { $raw = [Convert]::ToBase64String([byte[]]$raw) }
+            $state.Value = $raw
+        }
+    }
+    $entries += [pscustomobject]$state
+    ConvertTo-Json -InputObject ([pscustomobject]@{ Entries = @($entries) }) -Depth 5 | Set-Content -Path $File -Encoding UTF8 -ErrorAction Stop
+}
+Save-RegState -File $trackFile -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name 'UseWUServer'
 Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name UseWUServer -Value 0
 Restart-Service wuauserv
-"Temporarily set UseWUServer=0 (will be reverted by next GPO refresh)"
+"Temporarily set UseWUServer=0 (original recorded in $trackFile; Restore After Patching puts it back)"
 ```
 
 On failure or if not approved: skip to Escalation.
@@ -134,15 +165,61 @@ if ($server) { $u = [Uri]$server; $portReg = (Get-ItemProperty $wu -Name PortNum
 
 Expected: "WSUS REMEDIATION OK" with a recent LastSearchSuccessDate
 
-## Rollback
+## Restore After Patching
+
+Run these steps after the patch Install has finished — whether it succeeded or failed — and also straight away if remediation aborts. They undo only what this SOP changed, using the tracking files it wrote.
+
+### Restore Step 1: Put back the original WSUS setting changed in Step 2
 
 ```powershell
-# If Step 2 fallback was applied and you must restore WSUS immediately (GPO would do this anyway):
-Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -Name UseWUServer -Value 1
-Restart-Service wuauserv
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+$found = 0; $failed = 0
+foreach ($n in @('sop021-wsus.json')) {
+    $trackFile = Join-Path $trackDir $n
+    if (-not (Test-Path $trackFile)) { Write-Output "No tracking file $n - nothing to restore for it"; continue }
+    if (-not ((Test-Trusted $trackDir) -and (Test-Trusted $trackFile))) { $found++; $failed++; Write-Output "NOT RESTORED: $trackFile is not owned by SYSTEM or Administrators - not trusting it; check by hand"; continue }
+    $found++; $fileFailed = $false
+    foreach ($e in @((Get-Content -Raw $trackFile | ConvertFrom-Json).Entries)) {
+        try {
+            if ($e.Existed) {
+                if (-not (Test-Path $e.Path)) { New-Item -Path $e.Path -Force -ErrorAction Stop | Out-Null }
+                $v = $e.Value
+                if ($e.Type -eq 'Binary') { $v = [Convert]::FromBase64String([string]$e.Value) }
+                elseif ($e.Type -eq 'MultiString') { $v = [string[]]@($e.Value) }
+                New-ItemProperty -Path $e.Path -Name $e.Name -Value $v -PropertyType $e.Type -Force -ErrorAction Stop | Out-Null
+                Write-Output "Restored $($e.Path)\$($e.Name) to its original value $($e.Value) ($($e.Type))"
+            } else {
+                Remove-ItemProperty -Path $e.Path -Name $e.Name -ErrorAction SilentlyContinue
+                Write-Output "Removed $($e.Path)\$($e.Name) (it did not exist before)"
+                if (-not $e.KeyExisted -and (Test-Path $e.Path)) {
+                    $k = Get-Item -Path $e.Path
+                    if ($k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) {
+                        Remove-Item -Path $e.Path -Force -ErrorAction SilentlyContinue
+                        Write-Output "Removed key $($e.Path) (it did not exist before)"
+                    }
+                }
+            }
+        } catch {
+            $fileFailed = $true
+            Write-Output "WARNING: could not restore $($e.Path)\$($e.Name): $($_.Exception.Message)"
+        }
+    }
+    if ($fileFailed) { $failed++; Write-Output "Kept $trackFile so this step can be re-run" }
+    else { Remove-Item -Path $trackFile -Force -ErrorAction SilentlyContinue }
+}
+if ($found -eq 0) { Write-Output "NOTHING TO RESTORE: no SOP-021 tracking file found (no WSUS setting was changed)" }
+elseif ($failed -eq 0) { Restart-Service wuauserv -ErrorAction SilentlyContinue; Write-Output "SOP-021 WSUS SETTING RESTORED" }
+else { Write-Output "NOT RESTORED: SOP-021 RESTORE INCOMPLETE: $failed tracking file(s) kept"; exit 1 }
 ```
 
-No rollback is needed for the read-only diagnosis path.
+Expected output: "SOP-021 WSUS SETTING RESTORED" or "NOTHING TO RESTORE" (Step 2 not run)
+On failure: continue
+
+## Rollback
+
+Run the steps in Restore After Patching. No rollback is needed for the read-only diagnosis path.
 
 ## Prevention
 
@@ -167,7 +244,7 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-021 diag
 | --- | --- | --- |
 | diagnosis 1 | windows | `feb051732fddcea2` |
 | step 1 | windows | `2c2426ba1ecec805` |
-| step 2 | windows | `fcd0c5cd5530f3d6` |
+| step 2 | windows | `f48d5ee8ed83a6e8` |
 | step 3 | windows | `1a73aa8b0705d38d` |
 | validation 1 | windows | `bafd0f5a3598101e` |
-| rollback 1 | windows | `0eecedc221cf160a` |
+| restore 1 | windows | `589d2acd7efb4777` |

@@ -106,7 +106,39 @@ On failure: continue
 
 ### Step 4: Reset DCOM default permissions if corrupted
 
+> Note: DCOM can be disabled on purpose as hardening. If it is, this step enables it only for the patch window: it records the original `EnableDCOM` value first, and Restore After Patching puts it back after the patch Install (whether it succeeded or failed) and straight away if remediation aborts. A change to `EnableDCOM` takes effect after a reboot.
+
 ```powershell
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+if (-not (Test-Path $trackDir)) { New-Item -ItemType Directory -Path $trackDir -Force | Out-Null }
+# Restore trusts what this folder holds, so only SYSTEM and Administrators may own or change it
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+if (-not (Test-Trusted $trackDir)) { throw "$trackDir is not owned by SYSTEM or Administrators - not using it; check it by hand" }
+$acl = New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetAccessRuleProtection($true, $false)
+foreach ($sid in $trusted) { $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object System.Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
+Set-Acl -LiteralPath $trackDir -AclObject $acl
+Get-ChildItem -LiteralPath $trackDir -Recurse -Force | Where-Object { -not (Test-Trusted $_.FullName) } | ForEach-Object { throw "$($_.FullName) is not owned by SYSTEM or Administrators - not using $trackDir; check it by hand" }
+$trackFile = Join-Path $trackDir 'sop073-dcom.json'
+function Save-RegState([string]$File, [string]$Path, [string]$Name) {
+    # Record whether the value existed, its original value and type. An entry already recorded is never overwritten.
+    $entries = @()
+    if (Test-Path $File) { $entries = @((Get-Content -Raw $File | ConvertFrom-Json).Entries) }
+    if (@($entries | Where-Object { $_.Path -eq $Path -and $_.Name -eq $Name }).Count -gt 0) { return }
+    $state = [ordered]@{ Path = $Path; Name = $Name; KeyExisted = (Test-Path $Path); Existed = $false; Type = $null; Value = $null }
+    if ($state.KeyExisted) {
+        $key = Get-Item -Path $Path
+        if ($key.GetValueNames() -contains $Name) {
+            $state.Existed = $true
+            $state.Type = $key.GetValueKind($Name).ToString()
+            $raw = $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+            if ($state.Type -eq 'Binary') { $raw = [Convert]::ToBase64String([byte[]]$raw) }
+            $state.Value = $raw
+        }
+    }
+    $entries += [pscustomobject]$state
+    ConvertTo-Json -InputObject ([pscustomobject]@{ Entries = @($entries) }) -Depth 5 | Set-Content -Path $File -Encoding UTF8 -ErrorAction Stop
+}
 # Check DCOM machine-wide default permissions
 $dcomReg = 'HKLM:\SOFTWARE\Microsoft\Ole'
 $defaultPerm = (Get-ItemProperty $dcomReg -Name 'DefaultLaunchPermission' -ErrorAction SilentlyContinue).DefaultLaunchPermission
@@ -116,8 +148,9 @@ if (-not $defaultPerm) {
 # Ensure DCOM is enabled
 $enableDCOM = (Get-ItemProperty $dcomReg -Name 'EnableDCOM' -ErrorAction SilentlyContinue).EnableDCOM
 if ($enableDCOM -ne 'Y') {
+    Save-RegState -File $trackFile -Path $dcomReg -Name 'EnableDCOM'
     Set-ItemProperty $dcomReg -Name 'EnableDCOM' -Value 'Y'
-    Write-Output "DCOM enabled"
+    Write-Output "DCOM enabled for the patch window (was '$enableDCOM'; recorded in $trackFile)"
 } else { Write-Output "DCOM already enabled" }
 ```
 
@@ -150,9 +183,63 @@ try {
 
 Expected: "DCOM REMEDIATION OK"
 
+## Restore After Patching
+
+Run these steps after the patch Install has finished — whether it succeeded or failed — and also straight away if remediation aborts. They undo only what this SOP changed, using the tracking files it wrote.
+
+### Restore Step 1: Put back the original EnableDCOM value changed in Step 4
+
+```powershell
+$trackDir = Join-Path $env:ProgramData 'PatchRemediation'
+$trusted = @('S-1-5-18', 'S-1-5-32-544')  # SYSTEM, Administrators
+function Test-Trusted([string]$Path) { $trusted -contains (Get-Acl -LiteralPath $Path).GetOwner([System.Security.Principal.SecurityIdentifier]).Value }
+$found = 0; $failed = 0
+foreach ($n in @('sop073-dcom.json')) {
+    $trackFile = Join-Path $trackDir $n
+    if (-not (Test-Path $trackFile)) { Write-Output "No tracking file $n - nothing to restore for it"; continue }
+    if (-not ((Test-Trusted $trackDir) -and (Test-Trusted $trackFile))) { $found++; $failed++; Write-Output "NOT RESTORED: $trackFile is not owned by SYSTEM or Administrators - not trusting it; check by hand"; continue }
+    $found++; $fileFailed = $false
+    foreach ($e in @((Get-Content -Raw $trackFile | ConvertFrom-Json).Entries)) {
+        try {
+            if ($e.Existed) {
+                if (-not (Test-Path $e.Path)) { New-Item -Path $e.Path -Force -ErrorAction Stop | Out-Null }
+                $v = $e.Value
+                if ($e.Type -eq 'Binary') { $v = [Convert]::FromBase64String([string]$e.Value) }
+                elseif ($e.Type -eq 'MultiString') { $v = [string[]]@($e.Value) }
+                New-ItemProperty -Path $e.Path -Name $e.Name -Value $v -PropertyType $e.Type -Force -ErrorAction Stop | Out-Null
+                Write-Output "Restored $($e.Path)\$($e.Name) to its original value $($e.Value) ($($e.Type))"
+            } else {
+                Remove-ItemProperty -Path $e.Path -Name $e.Name -ErrorAction SilentlyContinue
+                Write-Output "Removed $($e.Path)\$($e.Name) (it did not exist before)"
+                if (-not $e.KeyExisted -and (Test-Path $e.Path)) {
+                    $k = Get-Item -Path $e.Path
+                    if ($k.ValueCount -eq 0 -and $k.SubKeyCount -eq 0) {
+                        Remove-Item -Path $e.Path -Force -ErrorAction SilentlyContinue
+                        Write-Output "Removed key $($e.Path) (it did not exist before)"
+                    }
+                }
+            }
+        } catch {
+            $fileFailed = $true
+            Write-Output "WARNING: could not restore $($e.Path)\$($e.Name): $($_.Exception.Message)"
+        }
+    }
+    if ($fileFailed) { $failed++; Write-Output "Kept $trackFile so this step can be re-run" }
+    else { Remove-Item -Path $trackFile -Force -ErrorAction SilentlyContinue }
+}
+if ($found -eq 0) { Write-Output "NOTHING TO RESTORE: no SOP-073 tracking file found (no DCOM setting was changed)" }
+elseif ($failed -eq 0) { Write-Output "SOP-073 DCOM SETTING RESTORED (takes effect after the next reboot - not rebooting)" }
+else { Write-Output "NOT RESTORED: SOP-073 RESTORE INCOMPLETE: $failed tracking file(s) kept"; exit 1 }
+```
+
+Expected output: "SOP-073 DCOM SETTING RESTORED (...)" or "NOTHING TO RESTORE"
+On failure: continue
+
+> **Note:** a restored `EnableDCOM` value takes effect after the next reboot. Don't reboot automatically; tell the customer a reboot is needed to put DCOM back the way it was.
+
 ## Rollback
 
-COM re-registration is non-destructive. DCOM settings changes require reboot to fully revert.
+Run the steps in Restore After Patching. Re-registering the Windows Update COM components in Step 3 is non-destructive and isn't undone.
 
 ## Escalation
 
@@ -175,6 +262,7 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-073 diag
 | step 1 | windows | `4d52d5375bbbae5a` |
 | step 2 | windows | `0f2da47fd0a0fb3a` |
 | step 3 | windows | `f372cd7f316945df` |
-| step 4 | windows | `51b7b1e82b7c9666` |
+| step 4 | windows | `452d28504bb413f9` |
 | step 5 | windows | `6bdbe1a4fd447bf6` |
 | validation 1 | windows | `eea1bef243ce4590` |
+| restore 1 | windows | `a0432bd86053754c` |

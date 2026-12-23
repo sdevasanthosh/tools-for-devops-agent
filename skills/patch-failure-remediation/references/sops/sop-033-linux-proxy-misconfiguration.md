@@ -76,20 +76,28 @@ On failure: continue
 
 ### Step 3: Fix proxy configuration for package manager (RPM-based)
 
+> Note: a package manager proxy can be a required egress control (for example, to inspect or log outbound traffic). This step bypasses it only for the patch window, and only if direct access works. It records the lines it comments out, and Restore After Patching re-enables exactly those after the patch Install (whether it succeeded or failed) and straight away if remediation aborts. Lines that were already commented out are never touched.
+
 ```bash
-TOKEN=$(curl -s --noproxy '*' --connect-timeout 2 --max-time 5 -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60" 2>/dev/null); REGION=$(curl -s --noproxy '*' --connect-timeout 2 --max-time 5 -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null); if [ -n "$REGION" ]; then PROBE_HOST="amazonlinux.${REGION}.amazonaws.com"; else PROBE_HOST="cdn.amazonlinux.com"; echo "NOTE: region unavailable from IMDS (plausible when a proxy is intercepting or blocking traffic to the metadata endpoint) - falling back to region-agnostic probe $PROBE_HOST; continuing (do NOT abort - this is the proxy SOP)"; fi; if grep -q "^proxy=" /etc/dnf/dnf.conf 2>/dev/null || grep -q "^proxy=" /etc/yum.conf 2>/dev/null; then CONF=$(test -f /etc/dnf/dnf.conf && echo /etc/dnf/dnf.conf || echo /etc/yum.conf); PROXY_LINE=$(grep "^proxy=" "$CONF"); echo "Current proxy: $PROXY_LINE"; if curl -sf --noproxy '*' --connect-timeout 5 https://${PROBE_HOST}/ >/dev/null 2>&1; then sed -i 's/^proxy=/#proxy=/' "$CONF"; echo "Proxy disabled (direct works)"; else echo "Direct access failed - proxy may still be needed"; fi; else echo "No package manager proxy configured"; fi
+install -d -m 0700 -o root -g root /var/lib/patch-remediation || exit 1
+T=/var/lib/patch-remediation/sop033-pkgproxy.txt; touch "$T"
+TOKEN=$(curl -s --noproxy '*' --connect-timeout 2 --max-time 5 -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60" 2>/dev/null); REGION=$(curl -s --noproxy '*' --connect-timeout 2 --max-time 5 -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/region 2>/dev/null); if [ -n "$REGION" ]; then PROBE_HOST="amazonlinux.${REGION}.amazonaws.com"; else PROBE_HOST="cdn.amazonlinux.com"; echo "NOTE: region unavailable from IMDS (plausible when a proxy is intercepting or blocking traffic to the metadata endpoint) - falling back to region-agnostic probe $PROBE_HOST; continuing (do NOT abort - this is the proxy SOP)"; fi; if grep -q "^proxy=" /etc/dnf/dnf.conf 2>/dev/null || grep -q "^proxy=" /etc/yum.conf 2>/dev/null; then CONF=$(test -f /etc/dnf/dnf.conf && echo /etc/dnf/dnf.conf || echo /etc/yum.conf); PROXY_LINE=$(grep "^proxy=" "$CONF"); echo "Current proxy: $PROXY_LINE"; if curl -sf --noproxy '*' --connect-timeout 5 https://${PROBE_HOST}/ >/dev/null 2>&1; then for N in $(grep -n "^proxy=" "$CONF" | cut -d: -f1); do grep -qxF "$CONF $N" "$T" || echo "$CONF $N" >> "$T"; done; sed -i 's/^proxy=/#proxy=/' "$CONF"; echo "Proxy disabled for the patch window (direct works; recorded in $T)"; else echo "Direct access failed - proxy may still be needed"; fi; else echo "No package manager proxy configured"; fi
 ```
 
-Expected output: Proxy status update
+Expected output: "Proxy disabled for the patch window (...)", "Direct access failed - proxy may still be needed" or "No package manager proxy configured"
 On failure: continue
 
 ### Step 4: Fix proxy configuration for APT (Debian-based)
 
+> Note: as in Step 3, the APT proxy files are moved aside only for the patch window. Each move is recorded, and Restore After Patching moves exactly those files back.
+
 ```bash
-if [ -d /etc/apt/apt.conf.d ]; then if curl -sf --noproxy '*' --connect-timeout 5 https://archive.ubuntu.com/ >/dev/null 2>&1; then TS=$(date +%Y%m%d%H%M%S); for f in /etc/apt/apt.conf.d/90proxy /etc/apt/apt.conf.d/95proxy; do [ -f "$f" ] && mv "$f" "${f}.${TS}.bak" && echo "Backed up: ${f}.${TS}.bak"; done; echo "APT proxy removed (direct works)"; else echo "Direct access failed - checking proxy validity"; fi; else echo "Not Debian-based"; fi
+install -d -m 0700 -o root -g root /var/lib/patch-remediation || exit 1
+T=/var/lib/patch-remediation/sop033-apt.txt
+if [ -d /etc/apt/apt.conf.d ]; then if curl -sf --noproxy '*' --connect-timeout 5 https://archive.ubuntu.com/ >/dev/null 2>&1; then TS=$(date +%Y%m%d%H%M%S); for f in /etc/apt/apt.conf.d/90proxy /etc/apt/apt.conf.d/95proxy; do [ -f "$f" ] && echo "$f ${f}.${TS}.bak" >> "$T" && mv "$f" "${f}.${TS}.bak" && echo "Moved aside: ${f}.${TS}.bak (recorded in $T)"; done; echo "APT proxy removed for the patch window (direct works)"; else echo "Direct access failed - checking proxy validity"; fi; else echo "Not Debian-based"; fi
 ```
 
-Expected output: APT proxy status
+Expected output: "APT proxy removed for the patch window (direct works)", "Direct access failed - checking proxy validity" or "Not Debian-based"
 On failure: continue
 
 ### Step 5: Ensure no_proxy includes AWS metadata endpoints
@@ -118,13 +126,41 @@ if command -v dnf &>/dev/null; then dnf repolist 2>&1 && echo "PROXY CONFIG OK";
 
 Expected: "PROXY CONFIG OK"
 
-## Rollback
+## Restore After Patching
+
+Run these steps after the patch Install has finished — whether it succeeded or failed — and also straight away if remediation aborts. They undo only what this SOP changed, using the tracking files it wrote.
+
+### Restore Step 1: Re-enable the package manager proxy lines commented out in Step 3
 
 ```bash
-if [ -f /etc/dnf/dnf.conf ]; then sed -i 's/^#proxy=/proxy=/' /etc/dnf/dnf.conf; echo "DNF proxy re-enabled"; fi
-if [ -f /etc/yum.conf ]; then sed -i 's/^#proxy=/proxy=/' /etc/yum.conf; echo "YUM proxy re-enabled"; fi
-for base in /etc/apt/apt.conf.d/90proxy /etc/apt/apt.conf.d/95proxy; do BAK=$(ls -1t ${base}.*.bak 2>/dev/null | head -1); if [ -n "$BAK" ] && [ ! -f "$base" ]; then mv "$BAK" "$base" && echo "APT proxy restored: $base"; fi; done
+T=/var/lib/patch-remediation/sop033-pkgproxy.txt
+if [ ! -s "$T" ] && [ ! -L "$T" ]; then rm -f "$T"; echo "Nothing to restore: no proxy line was changed ($T empty or not found)"; exit 0; fi
+if [ -L "$T" ] || [ ! -f "$T" ] || [ "$(stat -c %u "$T")" != 0 ]; then echo "NOT RESTORED: $T is not a root-owned file - not trusting it; check by hand"; exit 1; fi
+FAIL=0
+while read -r CONF N; do case "$N" in ''|*[!0-9]*) echo "WARNING: bad entry in $T: $CONF $N"; FAIL=1; continue;; esac; L=$(sed -n "${N}p" "$CONF" 2>/dev/null); case "$L" in '#proxy='*) sed -i "${N}s/^#proxy=/proxy=/" "$CONF" && echo "Re-enabled proxy: $CONF line $N" || { echo "WARNING: could not edit $CONF"; FAIL=1; };; 'proxy='*) echo "Already enabled: $CONF line $N";; *) echo "WARNING: $CONF line $N is no longer the proxy line this SOP commented out - check by hand"; FAIL=1;; esac; done < "$T"
+if [ "$FAIL" -eq 0 ]; then rm -f "$T"; echo "SOP-033 PACKAGE MANAGER PROXY RESTORED"; else echo "NOT RESTORED: $T kept for retry"; exit 1; fi
 ```
+
+Expected output: "SOP-033 PACKAGE MANAGER PROXY RESTORED" or "Nothing to restore"
+On failure: continue
+
+### Restore Step 2: Move back the APT proxy files moved aside in Step 4
+
+```bash
+T=/var/lib/patch-remediation/sop033-apt.txt
+if [ ! -e "$T" ] && [ ! -L "$T" ]; then echo "Nothing to restore: no APT proxy file was moved ($T not found)"; exit 0; fi
+if [ -L "$T" ] || [ ! -f "$T" ] || [ "$(stat -c %u "$T")" != 0 ]; then echo "NOT RESTORED: $T is not a root-owned file - not trusting it; check by hand"; exit 1; fi
+FAIL=0
+while read -r ORIG BAK; do if [ -e "$ORIG" ]; then echo "WARNING: $ORIG exists again - not overwriting it with $BAK"; FAIL=1; elif [ -f "$BAK" ] && mv "$BAK" "$ORIG"; then echo "APT proxy restored: $ORIG"; else echo "WARNING: could not restore $ORIG from $BAK"; FAIL=1; fi; done < "$T"
+if [ "$FAIL" -eq 0 ]; then rm -f "$T"; echo "SOP-033 APT PROXY RESTORED"; else echo "NOT RESTORED: $T kept for retry"; exit 1; fi
+```
+
+Expected output: "SOP-033 APT PROXY RESTORED" or "Nothing to restore"
+On failure: continue
+
+## Rollback
+
+Run the steps in Restore After Patching. They re-enable only the proxy settings this SOP changed, not every commented-out `#proxy=` line.
 
 ## Escalation
 
@@ -145,9 +181,10 @@ command's `Comment`: `<SOP-ID> <block> sha256:<hash>`, for example `SOP-033 diag
 | diagnosis 1 | linux | `cab47548d873cd1f` |
 | step 1 | linux | `92742cc3bed3355d` |
 | step 2 | linux | `62d0d465e7765696` |
-| step 3 | linux | `c2c56451fe8dc675` |
-| step 4 | linux | `dc7f2542e82d426f` |
+| step 3 | linux | `ce08b1f01aff3fdd` |
+| step 4 | linux | `6dc581518d0c356b` |
 | step 5 | linux | `28c11a494b18a420` |
 | step 6 | linux | `5b225b3d5a254b64` |
 | validation 1 | linux | `786734a0648b45c0` |
-| rollback 1 | linux | `5617bb0d2ad0f1cf` |
+| restore 1 | linux | `bd0931ee94baeb9d` |
+| restore 2 | linux | `9394f70e6342e6bc` |

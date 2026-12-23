@@ -29,6 +29,10 @@
 - The operator notes the audit's start time before the first command; the audit checks every script sent since then.
 - SOPs that loosen a security control record the prior state and put it back in Restore After
   Patching: SOP-060 (network profile, firewall rule), SOP-007 (IMDS iptables rule) and SOP-027
-  (SELinux mode, AppArmor profile). SOP-027's Rollback no longer forces SELinux to Enforcing or
-  re-enforces every AppArmor profile. SOP-009 no longer imports APT keys from a public keyserver or
+  (SELinux mode, AppArmor profile), SOP-033 (package manager and APT proxy), SOP-069 (WinHTTP
+  proxy and SYSTEM proxy bypass), SOP-021 (WSUS fallback) and SOP-073 (`EnableDCOM`). SOP-027's
+  Rollback no longer forces SELinux to Enforcing or re-enforces every AppArmor profile; SOP-069's
+  no longer removes the proxy, and its Step 2 keeps the customer's bypass entries. SOP-066's ACL
+  repair is marked Not restorable; it records each key's original security descriptor, and
+  Rollback puts it back exactly. SOP-009 no longer imports APT keys from a public keyserver or
   suggests `gpgcheck=0`; missing keys are reported and escalated.
